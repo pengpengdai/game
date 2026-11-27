@@ -74,6 +74,21 @@
     return SPARK_TEXTURE;
   }
 
+  let SHADOW_TEXTURE = null;
+  function makeShadowTexture() {
+    if (SHADOW_TEXTURE) return SHADOW_TEXTURE;
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d");
+    const grd = g.createRadialGradient(32, 32, 4, 32, 32, 32);
+    grd.addColorStop(0, "rgba(0,0,0,0.5)");
+    grd.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 64, 64);
+    SHADOW_TEXTURE = new THREE.CanvasTexture(c);
+    return SHADOW_TEXTURE;
+  }
+
   /* =========================================================
      火花粒子系统
      ========================================================= */
@@ -268,9 +283,32 @@
   /* =========================================================
      积木块
      ========================================================= */
-  const EDGE_OPACITY = 0.26;
+  // 卡通三档明暗渐变（cel-shading），让积木呈现实心玩具质感
+  let TOON_GRADIENT = null;
+  function toonGradient() {
+    if (TOON_GRADIENT) return TOON_GRADIENT;
+    const data = new Uint8Array([
+      110, 110, 110, 255,
+      180, 180, 180, 255,
+      255, 255, 255, 255
+    ]);
+    const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    TOON_GRADIENT = tex;
+    return TOON_GRADIENT;
+  }
 
-  function buildBlockMesh(w, h, d, material) {
+  function toonMat(hex) {
+    return new THREE.MeshToonMaterial({
+      color: hex,
+      gradientMap: toonGradient()
+    });
+  }
+
+  function buildBlockMesh(w, h, d, material, edgeColor) {
     const geo = new THREE.BoxGeometry(w, h, d);
     geo.translate(w / 2, h / 2, d / 2);
     const group = new THREE.Group();
@@ -278,9 +316,9 @@
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geo),
       new THREE.LineBasicMaterial({
-        color: 0xe8f6ff,
+        color: edgeColor || 0x141b2e,
         transparent: true,
-        opacity: EDGE_OPACITY
+        opacity: 0.4
       })
     );
     group.add(edges);
@@ -288,28 +326,56 @@
   }
 
   class Block {
-    constructor(target, moveAmount) {
+    constructor(target, moveAmount, special) {
       this.STATES = { ACTIVE: "active", STOPPED: "stopped", MISSED: "missed" };
       this.MOVE_AMOUNT = moveAmount || 12;
       this.dimension = { width: 0, height: 0, depth: 0 };
       this.position = { x: 0, y: 0, z: 0 };
       this.targetBlock = target || null;
+      this.special = special || null;
       this.index = (this.targetBlock ? this.targetBlock.index : 0) + 1;
       this.workingPlane = this.index % 2 ? "x" : "z";
       this.workingDimension = this.workingPlane === "x" ? "width" : "depth";
 
-      this.dimension.width = this.targetBlock ? this.targetBlock.dimension.width : 10;
       this.dimension.height = 2;
-      this.dimension.depth = this.targetBlock ? this.targetBlock.dimension.depth : 10;
+      if (!this.targetBlock) {
+        this.dimension.width = 10;
+        this.dimension.depth = 10;
+      } else if (this.special === "grow") {
+        // 生长砖：比目标大 25%，切完正好还原目标尺寸（免费保险）
+        this.dimension.width = this.targetBlock.dimension.width * 1.25;
+        this.dimension.depth = this.targetBlock.dimension.depth * 1.25;
+      } else {
+        this.dimension.width = this.targetBlock.dimension.width;
+        this.dimension.depth = this.targetBlock.dimension.depth;
+      }
 
-      this.position.x = this.targetBlock ? this.targetBlock.position.x : 0;
       this.position.y = this.dimension.height * this.index;
-      this.position.z = this.targetBlock ? this.targetBlock.position.z : 0;
+      if (this.targetBlock && this.special === "grow") {
+        // 与目标中心对齐，保证切完不缩小
+        this.position.x =
+          this.targetBlock.position.x +
+          (this.targetBlock.dimension.width - this.dimension.width) / 2;
+        this.position.z =
+          this.targetBlock.position.z +
+          (this.targetBlock.dimension.depth - this.dimension.depth) / 2;
+      } else {
+        this.position.x = this.targetBlock ? this.targetBlock.position.x : 0;
+        this.position.z = this.targetBlock ? this.targetBlock.position.z : 0;
+      }
 
       this.colorOffset = this.targetBlock ? this.targetBlock.colorOffset : Math.round(Math.random() * 100);
 
       if (!this.targetBlock) {
         this.color = new THREE.Color(0x28335f);
+      } else if (this.special === "gold") {
+        this.color = new THREE.Color(0xffcf5c);
+      } else if (this.special === "magnet") {
+        this.color = new THREE.Color(0xb28dff);
+      } else if (this.special === "grow") {
+        this.color = new THREE.Color(0x4ade80);
+      } else if (this.special === "haste") {
+        this.color = new THREE.Color(0xff6b5c);
       } else {
         // 每 10 层整体换一次色相主题，塔越叠越高越绚烂
         const themeShift = Math.floor(this.index / 10) * 0.16;
@@ -321,15 +387,18 @@
 
       this.speed = -0.1 - this.index * 0.005;
       if (this.speed < -4) this.speed = -4;
+      if (this.special === "haste") this.speed *= 1.9;
       this.direction = this.speed;
 
       this.material = this.blockMaterials(this.color);
 
+      const edgeColor = this.special ? 0xffffff : 0x141b2e;
       this.mesh = buildBlockMesh(
         this.dimension.width,
         this.dimension.height,
         this.dimension.depth,
-        this.material
+        this.material,
+        edgeColor
       );
 
       if (this.state === this.STATES.ACTIVE) {
@@ -338,20 +407,11 @@
       this.mesh.position.set(this.position.x, this.position.y, this.position.z);
     }
 
-    // 六面分材质：顶面高光、侧面微光、底面略暗，增强立体质感
+    // 六面分材质：顶面亮、侧面原色、底面压暗——不透明实心积木质感
     blockMaterials(color) {
-      const side = new THREE.MeshLambertMaterial({
-        color: color,
-        emissive: color.clone().multiplyScalar(0.16)
-      });
-      const top = new THREE.MeshLambertMaterial({
-        color: color.clone().lerp(new THREE.Color(0xffffff), 0.16),
-        emissive: color.clone().multiplyScalar(0.38)
-      });
-      const bottom = new THREE.MeshLambertMaterial({
-        color: color.clone().multiplyScalar(0.8),
-        emissive: color.clone().multiplyScalar(0.05)
-      });
+      const side = toonMat(color.getHex());
+      const top = toonMat(color.clone().lerp(new THREE.Color(0xffffff), 0.18).getHex());
+      const bottom = toonMat(color.clone().multiplyScalar(0.72).getHex());
       // BoxGeometry 材质顺序：+x, -x, +y, -y, +z, -z
       return [side, side, top, bottom, side, side];
     }
@@ -372,9 +432,17 @@
     place() {
       this.state = this.STATES.STOPPED;
       const wd = this.workingDimension;
+      // 磁力砖：自动吸附到与目标完全对齐（必得 PERFECT）
+      if (this.special === "magnet") {
+        this.position[this.workingPlane] = this.targetBlock.position[this.workingPlane];
+      }
       let overlap =
         this.targetBlock.dimension[wd] -
-        Math.abs(this.position[this.workingPlane] - this.targetBlock.position[this.workingPlane]);
+        Math.abs(
+          (this.position[this.workingPlane] + this.dimension[wd] / 2) -
+            (this.targetBlock.position[this.workingPlane] +
+              this.targetBlock.dimension[wd] / 2)
+        );
 
       const out = { plane: this.workingPlane, direction: this.direction };
 
@@ -386,6 +454,12 @@
         this.position.z = this.targetBlock.position.z;
         this.dimension.width = this.targetBlock.dimension.width;
         this.dimension.depth = this.targetBlock.dimension.depth;
+      }
+
+      // 生长砖：小偏移容错——overlap 补偿 25% 目标尺寸（封顶），歪一点也不缩
+      if (this.special === "grow" && overlap > 0) {
+        const cap = this.targetBlock.dimension[wd];
+        overlap = Math.min(cap, overlap + cap * 0.25);
       }
 
       if (overlap > 0) {
@@ -401,7 +475,8 @@
           this.dimension.width,
           this.dimension.height,
           this.dimension.depth,
-          this.material
+          this.material,
+          this.special ? 0xffffff : 0x141b2e
         );
 
         let choppedPosition = {
@@ -415,7 +490,8 @@
             choppedDimensions.width,
             choppedDimensions.height,
             choppedDimensions.depth,
-            this.material
+            this.material,
+            this.special ? 0xffffff : 0x141b2e
           );
           if (this.position[this.workingPlane] < this.targetBlock.position[this.workingPlane]) {
             this.position[this.workingPlane] = this.targetBlock.position[this.workingPlane];
@@ -472,6 +548,29 @@
       this.meterFill = $("meter-fill");
       this.meterBest = $("meter-best");
       this.rings = [];
+      this.lastSpecialAt = 0;
+      this.badgeEl = $("block-badge");
+
+      // 落点辅助：目标顶面白色线框 + 跟随活动块的黑影
+      this.aimFrame = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.PlaneGeometry(10, 10)),
+        new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })
+      );
+      this.aimFrame.rotation.x = -Math.PI / 2;
+      this.aimFrame.visible = false;
+      this.stage.scene.add(this.aimFrame);
+
+      this.aimShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({
+          map: makeShadowTexture(),
+          transparent: true,
+          depthWrite: false
+        })
+      );
+      this.aimShadow.rotation.x = -Math.PI / 2;
+      this.aimShadow.visible = false;
+      this.stage.scene.add(this.aimShadow);
 
       this.best = Math.max(0, parseInt(localStorage.getItem("stack.best") || "0", 10) || 0);
       this.bestEl.textContent = String(this.best);
@@ -618,6 +717,10 @@
       this.instructions.classList.add("hidden");
       $("new-badge").classList.remove("show");
       this.updateMeter();
+      this.hideAim();
+      this.lastSpecialAt = 0;
+      clearTimeout(this._badgeTimer);
+      this.badgeEl.classList.remove("show");
 
       const olds = [].slice.call(this.placedBlocks.children);
       const spd = 0.32;
@@ -667,7 +770,12 @@
       const res = cur.place();
       this.newBlocks.remove(cur.mesh);
 
-      if (res.placed) this.placedBlocks.add(res.placed);
+      if (res.placed) {
+        // 挤压回弹：落位瞬间压扁再弹起，强化“砸上去”的手感
+        res.placed.scale.set(1, 0.55, 1);
+        TweenLite.to(res.placed.scale, 0.34, { x: 1, y: 1, z: 1, ease: Back.easeOut });
+        this.placedBlocks.add(res.placed);
+      }
 
       if (res.chopped) {
         this.choppedBlocks.add(res.chopped);
@@ -692,6 +800,29 @@
             6,
             0.9
           );
+        }
+      }
+
+      // 特殊砖结算
+      if (cur.special && res.placed) {
+        if (cur.special === "gold") {
+          this.addScore(2);
+          this.sparks.emit(
+            res.placed.position.x + cur.dimension.width / 2,
+            res.placed.position.y + cur.dimension.height + 0.4,
+            res.placed.position.z + cur.dimension.depth / 2,
+            0xffe27a,
+            24,
+            2.2
+          );
+          this.showFloating("金砖 +3");
+        } else if (cur.special === "haste") {
+          this.addScore(1);
+          this.showFloating("极速 +2");
+        } else if (cur.special === "grow") {
+          this.showFloating("尺寸保住了");
+        } else if (cur.special === "magnet") {
+          this.showFloating("磁力吸附");
         }
       }
 
@@ -753,11 +884,15 @@
       this.shake();
     }
 
-    showCombo(n) {
-      this.comboEl.textContent = n >= 2 ? "PERFECT ×" + n : "PERFECT";
+    showFloating(text) {
+      this.comboEl.textContent = text;
       this.comboEl.classList.remove("show");
       void this.comboEl.offsetWidth;
       this.comboEl.classList.add("show");
+    }
+
+    showCombo(n) {
+      this.showFloating(n >= 2 ? "PERFECT ×" + n : "PERFECT");
     }
 
     shake() {
@@ -809,6 +944,97 @@
       this.toastEl.classList.remove("show");
       void this.toastEl.offsetWidth;
       this.toastEl.classList.add("show");
+    }
+
+    /* ---------- 特殊砖系统 ---------- */
+    pickSpecial() {
+      // 即将生成的块 index（当前 blocks.length + 1）
+      const idx = this.blocks.length + 1;
+      if (idx < 5) return null;
+      // 保底：距上次特殊砖 ≥12 层必出
+      if (idx - this.lastSpecialAt >= 12) {
+        this.lastSpecialAt = idx;
+        return this.randomSpecial();
+      }
+      // 常规概率：12%，且距上次至少 3 层
+      if (idx - this.lastSpecialAt >= 3 && Math.random() < 0.12) {
+        this.lastSpecialAt = idx;
+        return this.randomSpecial();
+      }
+      return null;
+    }
+
+    randomSpecial() {
+      const pool = ["gold", "gold", "magnet", "grow", "haste"];
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+
+    showSpecialBadge(special) {
+      const meta = {
+        gold: { icon: "🪙", name: "金砖", desc: "落上额外 <b>+2</b> 分" },
+        magnet: { icon: "🧲", name: "磁力砖", desc: "自动<b>完美对齐</b>" },
+        grow: { icon: "🌱", name: "生长砖", desc: "本层<b>不缩小</b>" },
+        haste: { icon: "⚡", name: "极速砖", desc: "更快！额外 <b>+1</b> 分" }
+      };
+      const m = meta[special];
+      if (!m) return;
+      this.badgeEl.innerHTML =
+        '<span class="b-ico">' + m.icon + "</span>" + m.name + " · " + m.desc;
+      this.badgeEl.classList.add("show");
+      clearTimeout(this._badgeTimer);
+      this._badgeTimer = setTimeout(
+        () => this.badgeEl.classList.remove("show"),
+        2600
+      );
+    }
+
+    /* ---------- 落点辅助 ---------- */
+    updateAim(nb) {
+      const t = nb && nb.targetBlock;
+      if (!t) {
+        this.hideAim();
+        return;
+      }
+      const y = t.position.y + t.dimension.height + 0.06;
+      this.aimFrame.geometry.dispose();
+      this.aimFrame.geometry = new THREE.EdgesGeometry(
+        new THREE.PlaneGeometry(t.dimension.width, t.dimension.depth)
+      );
+      this.aimFrame.position.set(
+        t.position.x + t.dimension.width / 2,
+        y,
+        t.position.z + t.dimension.depth / 2
+      );
+      this.aimFrame.visible = true;
+
+      this.aimShadow.geometry.dispose();
+      this.aimShadow.geometry = new THREE.PlaneGeometry(
+        t.dimension.width * 0.94,
+        t.dimension.depth * 0.94
+      );
+      this.aimShadow.position.set(
+        t.position.x + t.dimension.width / 2,
+        y - 0.02,
+        t.position.z + t.dimension.depth / 2
+      );
+      this.aimShadow.visible = true;
+    }
+
+    trackAimShadow(cur) {
+      if (!this.aimShadow.visible || !cur || cur.state !== cur.STATES.ACTIVE || !cur.targetBlock) return;
+      const t = cur.targetBlock;
+      const plane = cur.workingPlane;
+      const dim = plane === "x" ? "width" : "depth";
+      let c = cur.position[plane] + cur.dimension[dim] / 2;
+      const tMin = t.position[plane];
+      const tMax = t.position[plane] + t.dimension[dim];
+      c = Math.max(tMin, Math.min(tMax, c));
+      this.aimShadow.position[plane] = c;
+    }
+
+    hideAim() {
+      this.aimFrame.visible = false;
+      this.aimShadow.visible = false;
     }
 
     /* ---------- 完美冲击波光环 ---------- */
@@ -877,9 +1103,11 @@
         this.endGame();
         return;
       }
-      const nb = new Block(last, this.moveAmount);
+      const nb = new Block(last, this.moveAmount, this.pickSpecial());
       this.newBlocks.add(nb.mesh);
       this.blocks.push(nb);
+      if (nb.special) this.showSpecialBadge(nb.special);
+      this.updateAim(nb);
       this.stage.setCamera(this.blocks.length * 2);
       if (this.blocks.length >= 5) this.instructions.classList.add("hidden");
     }
@@ -889,6 +1117,7 @@
       this.sfx.fail();
       vibrate([28, 40, 28]);
       this.shake();
+      this.hideAim();
 
       const isNew = this.score > this.best;
       if (isNew) {
@@ -928,6 +1157,7 @@
       if (this.state === this.STATES.PLAYING) {
         const cur = this.blocks[this.blocks.length - 1];
         if (cur) cur.tick(dt);
+        this.trackAimShadow(cur);
       }
       if (this.state !== this.STATES.PAUSED) this.sparks.update(dt);
       if (this.state !== this.STATES.PAUSED) this.updateRings(dt);
