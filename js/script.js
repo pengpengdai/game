@@ -316,9 +316,9 @@
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geo),
       new THREE.LineBasicMaterial({
-        color: edgeColor || 0x141b2e,
+        color: edgeColor || 0x3b4a72,
         transparent: true,
-        opacity: 0.4
+        opacity: 0.8
       })
     );
     group.add(edges);
@@ -426,6 +426,10 @@
       const value = this.position[plane];
       if (value > this.MOVE_AMOUNT || value < -this.MOVE_AMOUNT) this.reverseDirection();
       this.position[plane] += this.direction * 60 * dt;
+      // 防低帧率/掉帧导致瞬移出界：将位置钳制在边界附近
+      const lim = this.MOVE_AMOUNT + 0.5;
+      if (this.position[plane] > lim) this.position[plane] = lim;
+      else if (this.position[plane] < -lim) this.position[plane] = -lim;
       this.mesh.position[plane] = this.position[plane];
     }
 
@@ -1158,6 +1162,16 @@
         const cur = this.blocks[this.blocks.length - 1];
         if (cur) cur.tick(dt);
         this.trackAimShadow(cur);
+        // 看门狗：活动块异常停滞（事件被打断/极端环境）超过 1.5s 时强制补块，防止游戏卡死
+        if (cur && cur.state === cur.STATES.STOPPED) {
+          this._stuck = (this._stuck || 0) + dt;
+          if (this._stuck > 1.5) {
+            this._stuck = 0;
+            this.addBlock();
+          }
+        } else {
+          this._stuck = 0;
+        }
       }
       if (this.state !== this.STATES.PAUSED) this.sparks.update(dt);
       if (this.state !== this.STATES.PAUSED) this.updateRings(dt);
